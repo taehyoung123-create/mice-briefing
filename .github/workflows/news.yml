@@ -1,0 +1,39 @@
+name: Update MICE News
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 23 * * *'
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - update_news.py
+      - .github/workflows/news.yml
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Collect RSS and build site
+        env:
+          MICE_RSS_URL: ${{ secrets.MICE_RSS_URL }}
+        run: python3 update_news.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+          retention-days: 1
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

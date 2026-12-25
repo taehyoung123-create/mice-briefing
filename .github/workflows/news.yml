@@ -1,4 +1,4 @@
-name: Update MICE News
+name: Update MICE News and Bids
 on:
   workflow_dispatch:
   schedule:
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -28,6 +28,7 @@ jobs:
       - name: Collect RSS and build site
         env:
           MICE_RSS_URL: ${{ secrets.MICE_RSS_URL }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 update_news.py
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4

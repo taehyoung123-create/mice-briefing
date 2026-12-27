@@ -35,6 +35,7 @@ from urllib.parse import urlencode, unquote
 from urllib.error import HTTPError, URLError
 from datetime import timedelta
 import time
+import http.client
 KST=timezone(timedelta(hours=9))
 API='https://apis.data.go.kr/1230000/ad/BidPublicInfoService02/getBidPblancListInfoServcPPSSrch02'
 KEYWORDS=['연수','교육','워크숍','워크샵','행사','국제회의','컨벤션','MICE','마이스','박람회','전시회','해외탐방','국외탐방','현장체험','수학여행','캠프','해커톤','리빙랩','성과공유','포럼','세미나','런케이션','인센티브','국외출장','해외출장']
@@ -51,7 +52,7 @@ def read_url(url):
             return raw
         except HTTPError as e:
             if e.code not in (429,500,502,503,504) or attempt==2: raise FetchError('HTTP_'+str(e.code)) from None
-        except (URLError,TimeoutError):
+        except (URLError, TimeoutError, OSError, http.client.HTTPException):
             if attempt==2: raise FetchError('NETWORK_TIMEOUT') from None
         time.sleep(2*(attempt+1))
 def decode_api(raw):
@@ -95,36 +96,53 @@ def normalize_bid(x):
       kind=str(x.get('ntceKindNm','')),method=str(x.get('cntrctCnclsMthdNm','')),
       url=safe_url(x.get('bidNtceDtlUrl')) or safe_url(x.get('bidNtceUrl')),files=files,
       keywords=[k for k in KEYWORDS if k.casefold() in str(x.get('bidNtceNm','')).casefold()])
-def collect_bids(key,now,request=read_url):
-    if not key:raise FetchError('MISSING_DATA_GO_KR_SERVICE_KEY')
-    key=unquote(key.strip()) # Accept either encoded or decoded portal key; never use unquote_plus.
-    start=(now.astimezone(KST)-timedelta(days=6)).replace(hour=0,minute=0,second=0,microsecond=0)
-    end=now.astimezone(KST); rows={}; calls=0
+def collect_bids(key, now, request=read_url):
+    if not key:
+        raise FetchError('MISSING_DATA_GO_KR_SERVICE_KEY')
+    key = unquote(key.strip())
+    start = (now.astimezone(KST) - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = now.astimezone(KST)
+    rows, failures, calls, successes = {}, [], 0, 0
     for word in KEYWORDS:
-        page=1
-        while True:
-            params={'serviceKey':key,'type':'json','numOfRows':100,'pageNo':page,'inqryDiv':1,
-                'inqryBgnDt':start.strftime('%Y%m%d%H%M'),'inqryEndDt':end.strftime('%Y%m%d%H%M'),'bidNtceNm':word}
-            data,total=decode_api(request(API+'?'+urlencode(params)));calls+=1
-            for x in data:
-                if not isinstance(x,dict) or not x.get('bidNtceNo'):continue
-                ident=(str(x['bidNtceNo']),str(x.get('bidNtceOrd','')))
-                rows[ident]=x
-            if page*100>=total:break
-            if not data or page>=10:raise FetchError('INCOMPLETE_PAGINATION')
-            page+=1;time.sleep(.15)
-    # Latest revision per notice among retrieved results. Original remains authoritative.
-    latest={}
-    def rev(x):
-        try:return int(x.get('bidNtceOrd') or 0)
-        except ValueError:return 0
+        page = 1
+        try:
+            while True:
+                params = dict(serviceKey=key, type='json', numOfRows=100, pageNo=page,
+                    inqryDiv=1, inqryBgnDt=start.strftime('%Y%m%d%H%M'),
+                    inqryEndDt=end.strftime('%Y%m%d%H%M'), bidNtceNm=word)
+                data, total = decode_api(request(API + '?' + urlencode(params)))
+                calls += 1
+                for x in data:
+                    if isinstance(x, dict) and x.get('bidNtceNo'):
+                        rows[(str(x['bidNtceNo']), str(x.get('bidNtceOrd','')))] = x
+                if page * 100 >= total:
+                    break
+                if not data or page >= 10:
+                    raise FetchError('INCOMPLETE_PAGINATION')
+                page += 1
+                time.sleep(.2)
+            successes += 1
+        except (FetchError, OSError, http.client.HTTPException, ValueError) as exc:
+            failures.append(word)
+            print('::warning::G2B keyword failed: ' + word + ' (' + type(exc).__name__ + ')')
+        time.sleep(.25)
+    if not successes:
+        raise FetchError('ALL_KEYWORDS_FAILED')
+    latest = {}
+    def revision(x):
+        try: return int(x.get('bidNtceOrd') or 0)
+        except ValueError: return 0
     for x in rows.values():
-        no=str(x['bidNtceNo'])
-        if no not in latest or (rev(x),str(x.get('chgDt') or x.get('bidNtceDt') or ''))>(rev(latest[no]),str(latest[no].get('chgDt') or latest[no].get('bidNtceDt') or '')):latest[no]=x
-    items=[normalize_bid(x) for x in latest.values()]
-    items.sort(key=lambda x:x['date'],reverse=True)
-    print('Bids fetched: '+str(len(items))+' notices / '+str(calls)+' requests')
-    return {'updated':now.isoformat(),'status':'ok','message':'','start':start.isoformat(),'end':end.isoformat(),'keywords':KEYWORDS,'items':items}
+        no = str(x['bidNtceNo'])
+        if no not in latest or revision(x) > revision(latest[no]):
+            latest[no] = x
+    items = [normalize_bid(x) for x in latest.values()]
+    items.sort(key=lambda x:x['date'], reverse=True)
+    print('G2B fetched:', len(items), 'requests:', calls, 'failed keywords:', len(failures))
+    return dict(updated=now.isoformat(), status='partial' if failures else 'ok',
+        message=('일부 키워드 조회 실패: ' + ', '.join(failures)) if failures else '',
+        start=start.isoformat(), end=end.isoformat(), keywords=KEYWORDS, items=items)
+
 def embedded(template,ident):
     m=re.search(r'<script id="'+ident+r'" type="application/json">(.*?)</script>',template,re.S)
     return json.loads(m[1]) if m else {'items':[],'updated':''}
@@ -156,7 +174,17 @@ def main():
             except Exception:result=embedded(template,ident)
             result.update(status='error',message='수집 실패 ('+code+'). 이전 자료가 있으면 유지합니다. 운영자는 Actions 로그를 확인하세요.')
         results[ident]=result
-    if len(failures)==2:raise FetchError('BOTH_SOURCES_FAILED_EXISTING_SITE_UNCHANGED')
+    # Keep prior G2B records when only some keyword queries succeeded.
+    if results['bid-data'].get('status') == 'partial':
+        try:
+            prior = embedded(previous, 'bid-data').get('items', [])
+            current = results['bid-data']['items']
+            ids = {x.get('id') for x in current}
+            current.extend(x for x in prior if x.get('id') not in ids and not x.get('source_id')
+                and x.get('date','') >= results['bid-data']['start'])
+        except (ValueError, TypeError):
+            pass
+    # Publish source status even when both upstreams fail.
     for ident,result in results.items():template=inject(template,ident,result)
     Path('_site').mkdir(exist_ok=True);Path('_site/index.html').write_text(template,encoding='utf-8')
     if failures:print('Partial update: '+','.join(failures)+' failed; failure is displayed on website.')

@@ -11,12 +11,11 @@ from urllib.robotparser import RobotFileParser
 import requests
 from bs4 import BeautifulSoup
 from update_news import embedded, inject
+from bid_filter import is_relevant, is_excluded
 
 KST = timezone(timedelta(hours=9))
 BASE = "https://taehyoung123-create.github.io/mice-briefing/"
 UA = "EduMiceBriefing/3.0 (+public procurement monitoring)"
-INCLUDE = re.compile(r"연수|교육|워크[숍샵]|행사|국제회의|컨벤션|MICE|마이스|박람회|포럼|세미나|해커톤|런케이션|리빙랩|캠프|교류|해외|글로벌|역량강화|콘텐츠|마케팅|홍보", re.I)
-EXCLUDE = re.compile(r"서버\s*구매|장비\s*구매|시설\s*공사|환경\s*개선공사|시스템\s*유지보수|소프트웨어\s*구매|사용권|라이선스|기자재\s*구매|장비\s*구입|(?:보조인력|직원|근로자)\s*모집")
 CANCEL = re.compile(r"취소|유찰|재공고|재입찰|정정|변경|연장")
 session = requests.Session()
 session.headers['User-Agent'] = UA
@@ -118,7 +117,7 @@ def parse_board(html, source):
     return records
 
 def relevant(title):
-    return bool(INCLUDE.search(title)) and not EXCLUDE.search(title)
+    return is_relevant(title)
 
 def enrich(item):
     # Extract only explicitly labelled values. Unrecognised fields stay blank.
@@ -196,7 +195,8 @@ def run():
             rows = parse_board(soup, source)
             if not rows:
                 raise ValueError('no_rows_parser_or_access_changed')
-            candidates = [r for r in rows if relevant(r['title'])]
+            candidates = [r for r in rows if relevant(r['title']) or
+                ('취소' in r['title'] and relevant(re.sub(r'취소공고|공고취소|입찰취소|취소', '', r['title'])))]
             detail_errors = 0
             for item in candidates:
                 old = stored.get(item['id'])
@@ -249,7 +249,8 @@ def run():
         if len(group)>1:
             newest['change'] = '관련 정정·취소 이력 확인'
             newest['history'] = [{'title':g['title'],'date':g.get('date',''),'url':g['url']} for g in group[1:]]
-        items.append(newest)
+        if is_relevant(newest.get('title'), newest.get('kind')):
+            items.append(newest)
     state = {'updated':now.isoformat(), 'items':items, 'sources':statuses,
              'coverage':'등록된 게시판 첫 페이지 및 공개 목록 기준'}
     output = Path('_site')
@@ -260,7 +261,7 @@ def run():
     template = path.read_text(encoding='utf-8')
     g2b = embedded(template,'bid-data')
     # Previous fallback may already contain portal items.
-    base = [x for x in g2b.get('items',[]) if not x.get('source_id')]
+    base = [x for x in g2b.get('items',[]) if not x.get('source_id') and is_relevant(x.get('title'), x.get('kind'))]
     g2b['items'] = base + items
     template = inject(template,'bid-data',g2b)
     template = inject(template,'source-data',state | {'items':[]})

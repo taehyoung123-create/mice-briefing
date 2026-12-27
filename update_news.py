@@ -1,3 +1,4 @@
+from bid_filter import INCLUDE, is_relevant
 """Build only index.html into _site. RSS URL is supplied through Actions Secrets."""
 import os, re, json, sys, html
 from pathlib import Path
@@ -38,7 +39,7 @@ import time
 import http.client
 KST=timezone(timedelta(hours=9))
 API='https://apis.data.go.kr/1230000/ad/BidPublicInfoService02/getBidPblancListInfoServcPPSSrch02'
-KEYWORDS=['연수','교육','워크숍','워크샵','행사','국제회의','컨벤션','MICE','마이스','박람회','전시회','해외탐방','국외탐방','현장체험','수학여행','캠프','해커톤','리빙랩','성과공유','포럼','세미나','런케이션','인센티브','국외출장','해외출장']
+KEYWORDS=list(INCLUDE) + ['제주교육', '제주연수']
 class FetchError(Exception): pass
 def safe_url(value):
     value=str(value or '').strip(); p=urlparse(value)
@@ -136,7 +137,7 @@ def collect_bids(key, now, request=read_url):
         no = str(x['bidNtceNo'])
         if no not in latest or revision(x) > revision(latest[no]):
             latest[no] = x
-    items = [normalize_bid(x) for x in latest.values()]
+    items = [normalize_bid(x) for x in latest.values() if is_relevant(x.get('bidNtceNm'), x.get('ntceKindNm'))]
     items.sort(key=lambda x:x['date'], reverse=True)
     print('G2B fetched:', len(items), 'requests:', calls, 'failed keywords:', len(failures))
     return dict(updated=now.isoformat(), status='partial' if failures else 'ok',
@@ -185,6 +186,9 @@ def main():
         except (ValueError, TypeError):
             pass
     # Publish source status even when both upstreams fail.
+    # Filter cached results too, including partial or failed upstream updates.
+    bids=results['bid-data']
+    bids['items']=[x for x in bids.get('items',[]) if x.get('source_id') or is_relevant(x.get('title'),x.get('kind'))]
     for ident,result in results.items():template=inject(template,ident,result)
     Path('_site').mkdir(exist_ok=True);Path('_site/index.html').write_text(template,encoding='utf-8')
     if failures:print('Partial update: '+','.join(failures)+' failed; failure is displayed on website.')

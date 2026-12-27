@@ -1,40 +1,65 @@
 name: Update MICE News and Bids
+
 on:
   workflow_dispatch:
   schedule:
     - cron: '17 23 * * *'
-  push:
-    branches: [main]
-    paths:
-      - index.html
-      - update_news.py
-      - .github/workflows/news.yml
+
 permissions:
   contents: read
   pages: write
   id-token: write
+
 concurrency:
   group: pages
   cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - uses: actions/checkout@v6
-      - name: Collect RSS and build site
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Configure university sources
+        run: |
+          mkdir -p config
+          cat > config/sources.json <<'EOF'
+          [
+            {"id":"jj","institution":"전주대학교","type":"university","url":"https://www.jj.ac.kr/jj/community/notice06.do","row":"tr","title":"a.b-title","date":".b-date"},
+            {"id":"ajou","institution":"아주대학교","type":"university","url":"https://www.ajou.ac.kr/kr/guide/bidding.do","row":"tr","title":"td.b-td-left a[href*='mode=view']","date":".b-date"},
+            {"id":"cuk","institution":"가톨릭대학교","type":"university","url":"https://www.cuk.ac.kr/ko/service/Bidding.do","row":"tr","title":"a.b-title","date":".b-date"},
+            {"id":"sejong","institution":"세종대학교","type":"university","url":"https://www.sejong.ac.kr/kor/intro/notice10.do","row":"tr","title":".b-title-box a[href*='mode=view']","date":".b-date"},
+            {"id":"sewu","institution":"숭의여자대학교","type":"university","url":"https://www.sewu.ac.kr/sewu/news/notice.do?mode=list&article.offset=0&articleLimit=10","row":"tr","title":"a.b-title","date":".b-date"},
+            {"id":"sangji","institution":"상지대학교","type":"university","url":"https://www.sangji.ac.kr/prog/bbsArticle/BBSMSTR_000000000688/list.do","row":"tr","title":"a[href*='view']","date":"td:last-of-type"},
+            {"id":"ebiz","institution":"이비즈포유","type":"ebiz","url":"https://www.ebiz4u.co.kr/bid/bidding.do?cmd=listPublic&subcmd=doPortalList","row":"tr","title":"a.uni","date":"td.tac:nth-of-type(3)"},
+            {"id":"s2b","institution":"학교장터 S2B","type":"s2b","url":"https://www.s2b.kr/S2BNCustomer/stmb001.do"}
+          ]
+          EOF
+
+      - name: Collect G2B and news
         env:
           MICE_RSS_URL: ${{ secrets.MICE_RSS_URL }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 update_news.py
+
+      - name: Collect university bids
+        run: python3 collect_portal.py
+
       - uses: actions/configure-pages@v5
+
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
-          retention-days: 1
+
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
